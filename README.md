@@ -4,28 +4,28 @@ gitidy finds and removes stale git worktrees, local branches and clone dirs. It 
 
 ## Install
 
-(a) Download a release. Each release has 4 assets:
-
-- macOS arm64: `gitidy-aarch64-apple-darwin.tar.gz`
-- macOS x86_64: `gitidy-x86_64-apple-darwin.tar.gz`
-- Linux x86_64 (musl): `gitidy-x86_64-unknown-linux-musl.tar.gz`
-- Linux arm64 (musl): `gitidy-aarch64-unknown-linux-musl.tar.gz`
-
-Each asset has a `.sha256` file. Example for macOS arm64:
-
-    curl -L https://github.com/aesouza98/gitidy/releases/latest/download/gitidy-aarch64-apple-darwin.tar.gz | tar -xz
-    mv gitidy-aarch64-apple-darwin/gitidy ~/.local/bin/
-
-Use a dir on your `PATH`.
-
-(b) Build from source:
-
-    cargo install --git https://github.com/aesouza98/gitidy
+There are no release binaries. Build gitidy on your machine.
 
 Requirements:
 
+- Rust 1.88 or later (`cargo`). Install it from https://rustup.rs.
 - `git`. Required.
 - `gh`. Optional. Used for pull request facts.
+
+Build and install from a clone:
+
+    git clone https://github.com/aesouza98/gitidy
+    cd gitidy
+    cargo build --release --locked
+    install -m 755 target/release/gitidy ~/.local/bin/gitidy
+
+Use a dir on your `PATH`.
+
+Or build and install with one command. The binary goes to `~/.cargo/bin`:
+
+    cargo install --locked --git https://github.com/aesouza98/gitidy
+
+To update, run `git pull` in the clone. Then build and install again.
 
 Windows is not supported.
 
@@ -99,13 +99,6 @@ If a configured dir does not exist, the list modes print a warning. The TUI show
 How it works:
 
 gitidy finds the main repos under the scan dirs. Then it asks git for the worktrees of each repo. A worktree is found wherever it is, when its main repo is found. A worktree dir is needed only when the main repo is outside all clone dirs. Set `detect = false` to turn detection off.
-
-## Releases
-
-1. Set the version in `Cargo.toml`.
-2. Push a tag `vX.Y.Z` that matches the version.
-
-The release workflow builds the 4 targets and publishes the release with the tar.gz and sha256 files.
 
 ## Tabs
 
@@ -248,6 +241,5 @@ Each deleted branch appends one line to `$XDG_STATE_HOME/gitidy/deleted-branches
 - `tests/branches.rs`: branch integration tests with real git repos in temp dirs.
 - `tests/cli.rs`: runs the binary with a temp home: config commands, `--list-repos` and exit codes.
 - `tests/repos.rs`: repo scan facts and guarded repo delete, with real git repos in temp dirs.
-- `.github/workflows/release.yml`: builds the 4 targets on a `v*` tag and publishes the release.
 - `LICENSE`: MIT license.
-- `AGENTS.md`: notes for coding agents: checks, release steps, local test copy.
+- `AGENTS.md`: notes for coding agents: checks, local build, local binaries.

@@ -10,12 +10,10 @@ Run before you report a change:
     cargo clippy --all-targets -- -D warnings
     cargo test
 
-## Release
+## Build
 
-1. Bump `version` in `Cargo.toml`.
-2. Commit the bump.
-3. Tag `vX.Y.Z` (same version as `Cargo.toml`).
-4. Push the tag. The workflow in `.github/workflows/release.yml` builds and publishes.
+There are no GitHub releases and no binary builds in CI. The build is local. See `README.md`, section Install.
+Do not add a release workflow.
 
 ## Local binaries
 
