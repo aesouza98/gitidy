@@ -17,9 +17,21 @@ Run before you report a change:
 3. Tag `vX.Y.Z` (same version as `Cargo.toml`).
 4. Push the tag. The workflow in `.github/workflows/release.yml` builds and publishes.
 
-## Local test
+## Local binaries
 
-After a code change, copy the release binary for local tests:
+Two binaries live in `~/.local/bin`:
+
+- `gitidy_beta`: build under development. Use it to test features.
+- `gitidy`: latest finished build. It matches the code that is on `main`.
+
+During development, after each code change, update only the beta:
 
     cargo build --release
-    cp target/release/gitidy ~/.local/bin/gitidy_beta
+    install -m 755 target/release/gitidy ~/.local/bin/gitidy_beta
+
+Do not touch `~/.local/bin/gitidy` during development.
+
+After a push or merge to `main`, build from that `main` commit with a clean tree and update the latest:
+
+    cargo build --release
+    install -m 755 target/release/gitidy ~/.local/bin/gitidy
