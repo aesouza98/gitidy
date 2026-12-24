@@ -1,0 +1,30 @@
+[package]
+name = "gitidy"
+version = "0.1.0"
+edition = "2024"
+description = "TUI that finds and removes stale git worktrees and local branches"
+license = "MIT"
+repository = "https://github.com/aesouza98/gitidy"
+readme = "README.md"
+keywords = ["git", "worktree", "branch", "tui", "cleanup"]
+categories = ["command-line-utilities", "development-tools"]
+
+[dependencies]
+anyhow = "1"
+jiff = "1"
+ratatui = "0.30"
+serde = { version = "1.0.230", features = ["derive"] }
+toml = "1.2.3"
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = "warn"
+
+[profile.release]
+lto = "thin"
+strip = true
