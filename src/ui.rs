@@ -41,6 +41,10 @@ pub fn render(app: &App, frame: &mut Frame) {
         crate::ui_branches::render(app, frame);
         return;
     }
+    if app.tab == Tab::Repos {
+        crate::ui_repos::render(app, frame);
+        return;
+    }
     let now = SystemTime::now();
     let [title, table, detail, footer] = Layout::vertical([
         Constraint::Length(1),
@@ -293,12 +297,12 @@ fn header_label(label: &str, key: SortKey, sort: SortKey) -> String {
 }
 
 // size text, dots until known
-fn size_text(size: Option<u64>) -> String {
+pub(crate) fn size_text(size: Option<u64>) -> String {
     size.map_or_else(|| "…".to_string(), human_size)
 }
 
 // size color by threshold
-fn size_style(size: Option<u64>) -> Style {
+pub(crate) fn size_style(size: Option<u64>) -> Style {
     match size {
         Some(bytes) if bytes >= GIB => Style::new().fg(Color::Red),
         Some(bytes) if bytes >= MIB100 => Style::new().fg(Color::Yellow),
@@ -662,6 +666,8 @@ pub(crate) fn tab_bar(tab: Tab) -> Vec<Span<'static>> {
             " Branches ",
             if tab == Tab::Branches { active } else { idle },
         ),
+        Span::raw(" "),
+        Span::styled(" Repos ", if tab == Tab::Repos { active } else { idle }),
     ]
 }
 

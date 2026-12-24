@@ -548,6 +548,13 @@ impl BranchTab {
         self.reselect(keep);
     }
 
+    // drop the rows of a deleted repo
+    pub fn drop_repo(&mut self, repo: &Path) {
+        self.rows.retain(|b| b.repo_path.as_path() != repo);
+        let last = self.visible().len().saturating_sub(1);
+        self.selected = self.selected.min(last);
+    }
+
     // select the key, else clamp
     fn reselect(&mut self, keep: Option<Key>) {
         let visible = self.visible();

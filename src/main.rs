@@ -13,19 +13,21 @@ use gitidy::config::{self, Kind, Settings, Source};
 use gitidy::git::Containers;
 use gitidy::github;
 use gitidy::model::Worktree;
-use gitidy::{fmt, scan, ui, ui_branches};
+use gitidy::repo_tab::{self, RepoSort};
+use gitidy::{fmt, parallel_map, repo, scan, ui, ui_branches, ui_repos};
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, Event, KeyEventKind};
 
 const HELP: &str = "\
 gitidy - list and delete git worktrees and local branches
 
-usage: gitidy [ROOT]... [--list] [--list-branches] [--no-github] [--depth N]
-              [--config FILE] [--show-config] [--init-config]
+usage: gitidy [ROOT]... [--list] [--list-branches] [--list-repos] [--no-github]
+              [--depth N] [--config FILE] [--show-config] [--init-config]
 
   ROOT              scan dirs. ROOT arguments replace the configured dirs
   --list            print the worktree table and exit (read only)
   --list-branches   print the branch table and exit (read only)
+  --list-repos      print the repo table and exit (read only)
   --no-github       skip all gh calls (TUI and lists)
   --depth N         max scan depth below each dir (overrides config)
   --config FILE     use this config file
@@ -36,7 +38,7 @@ usage: gitidy [ROOT]... [--list] [--list-branches] [--no-github] [--depth N]
 
 config: $XDG_CONFIG_HOME/gitidy/config.toml or ~/.config/gitidy/config.toml
 
-TUI keys: 1/2 or Tab switch tab. q quits. See README.md for all keys.
+TUI keys: 1/2/3 or Tab switch tab. q quits. See README.md for all keys.
 ";
 
 // parsed command line
@@ -45,6 +47,7 @@ struct Cli {
     depth: Option<usize>,
     list: bool,
     list_branches: bool,
+    list_repos: bool,
     no_github: bool,
     config: Option<PathBuf>,
     show_config: bool,
@@ -57,8 +60,10 @@ struct Options {
     depth: usize,
     list: bool,
     list_branches: bool,
+    list_repos: bool,
     github: bool,
     log: Option<PathBuf>,
+    repo_log: Option<PathBuf>,
     home: Option<PathBuf>,
     containers: Containers,
     missing: usize,
@@ -105,6 +110,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Option<Cli>, String>
         depth: None,
         list: false,
         list_branches: false,
+        list_repos: false,
         no_github: false,
         config: None,
         show_config: false,
@@ -114,6 +120,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Option<Cli>, String>
         match arg.as_str() {
             "--list" => cli.list = true,
             "--list-branches" => cli.list_branches = true,
+            "--list-repos" => cli.list_repos = true,
             "--no-github" => cli.no_github = true,
             "--show-config" => cli.show_config = true,
             "--init-config" => cli.init_config = true,
@@ -193,7 +200,7 @@ fn start(cli: &Cli) -> Result<(), Failure> {
             path.display()
         )));
     }
-    if cli.list || cli.list_branches {
+    if cli.list || cli.list_branches || cli.list_repos {
         for dir in settings.missing() {
             eprintln!(
                 "gitidy: warning: dir does not exist: {}",
@@ -206,8 +213,10 @@ fn start(cli: &Cli) -> Result<(), Failure> {
         depth: settings.depth,
         list: cli.list,
         list_branches: cli.list_branches,
+        list_repos: cli.list_repos,
         github: settings.github,
         log: branch::log_path(),
+        repo_log: repo::log_path(),
         home: Some(home),
         containers: settings.containers(),
         missing: settings.missing().len(),
@@ -351,6 +360,22 @@ fn run(options: &Options) -> Result<()> {
         );
         return Ok(());
     }
+    if options.list_repos {
+        let paths = scan::discover(&options.roots, options.depth);
+        let mut rows = repo::load_repos(&paths);
+        repo_tab::enrich_repos(&mut rows, options.github);
+        let paths: Vec<PathBuf> = rows.iter().map(|r| r.path.clone()).collect();
+        let sizes = parallel_map(paths, 4, |path: PathBuf| gitidy::git::dir_size(&path));
+        for (row, size) in rows.iter_mut().zip(sizes) {
+            row.size = Some(size);
+        }
+        repo_tab::sort_repos(&mut rows, RepoSort::Updated);
+        print!(
+            "{}",
+            ui_repos::plain_table(&rows, options.home.as_deref(), SystemTime::now())
+        );
+        return Ok(());
+    }
     if options.list_branches {
         let repos = scan::discover(&options.roots, options.depth);
         let mut rows = branch::load_branches(&repos);
@@ -421,6 +446,18 @@ fn start_branch_scan(app: &mut App, tx: &Sender<Msg>, options: &Options) {
     );
 }
 
+// scan repos of the active roots
+fn start_repo_scan(app: &mut App, tx: &Sender<Msg>, options: &Options) {
+    let generation = app.repos.start_scan();
+    repo_tab::spawn_repo_scan(
+        tx.clone(),
+        generation,
+        options.roots.clone(),
+        options.depth,
+        options.github,
+    );
+}
+
 // run an action, true when quitting
 fn execute(
     action: Action,
@@ -443,8 +480,17 @@ fn execute(
                 );
             }
             Tab::Branches => start_branch_scan(app, tx, options),
+            Tab::Repos => start_repo_scan(app, tx, options),
         },
         Action::ScanBranches => start_branch_scan(app, tx, options),
+        Action::ScanRepos => start_repo_scan(app, tx, options),
+        Action::DeleteRepos { items, force } => repo_tab::spawn_repo_delete(
+            tx.clone(),
+            items,
+            force,
+            options.home.clone(),
+            options.repo_log.clone(),
+        ),
         Action::Fetch => {
             let repos = app.start_fetch();
             app::spawn_fetch(tx.clone(), repos);

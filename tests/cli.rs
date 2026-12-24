@@ -81,3 +81,49 @@ fn list_without_dirs_to_scan_exits_two() {
     assert_eq!(out.status.code(), Some(2));
     assert!(stderr.contains("no directory to scan"), "{stderr}");
 }
+
+#[test]
+fn list_repos_shows_clone_without_safe_mark() {
+    let home = tempfile::TempDir::new().unwrap();
+    let repo = home.path().join("Git").join("clone");
+    fs::create_dir_all(&repo).unwrap();
+    for args in [
+        vec!["init", "-q", "-b", "main"],
+        vec![
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "init",
+        ],
+    ] {
+        let status = Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(&args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    let out = gitidy(home.path(), &["--list-repos", "--no-github"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(stdout.contains("SAFE"), "{stdout}");
+    let row = stdout
+        .lines()
+        .find(|l| l.contains("clone"))
+        .expect("repo row");
+    assert!(row.trim_start().starts_with('-'), "{row}");
+}

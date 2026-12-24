@@ -10,6 +10,8 @@ use crate::fmt::human_size;
 use crate::git;
 use crate::model::BranchInfo;
 use crate::model::{State, Worktree};
+use crate::repo::{Repo, RepoGh, RepoRef};
+use crate::repo_tab::{RepoMode, RepoTab};
 
 // background results
 pub enum Msg {
@@ -53,6 +55,25 @@ pub enum Msg {
         name: String,
         result: Result<(), String>,
     },
+    ReposScanned {
+        generation: u64,
+        rows: Vec<Repo>,
+    },
+    RepoGitHub {
+        generation: u64,
+        repo: PathBuf,
+        meta: RepoGh,
+        results: Vec<(String, Gh)>,
+    },
+    RepoSize {
+        generation: u64,
+        path: PathBuf,
+        bytes: u64,
+    },
+    RepoDeleted {
+        path: PathBuf,
+        result: Result<(), String>,
+    },
 }
 
 // work requested by a key
@@ -66,6 +87,8 @@ pub enum Action {
     DeleteBranches { items: Vec<BranchRef> },
     DeleteMany { paths: Vec<PathBuf> },
     Gc { repos: Vec<PathBuf> },
+    ScanRepos,
+    DeleteRepos { items: Vec<RepoRef>, force: bool },
 }
 
 // list sort order
@@ -106,6 +129,7 @@ pub enum CleanButton {
 pub enum Tab {
     Worktrees,
     Branches,
+    Repos,
 }
 
 // footer message
@@ -134,6 +158,7 @@ pub struct App {
     pub bulk_errors: Vec<String>,
     pub tab: Tab,
     pub branches: BranchTab,
+    pub repos: RepoTab,
 }
 
 impl SortKey {
@@ -194,6 +219,7 @@ impl App {
     pub fn new(rows: Vec<Worktree>, home: Option<PathBuf>) -> Self {
         let mut app = App {
             branches: BranchTab::new(home.clone()),
+            repos: RepoTab::new(home.clone()),
             tab: Tab::Worktrees,
             rows,
             selected: 0,
@@ -243,6 +269,7 @@ impl App {
                 .iter()
                 .map(|b| b.repo_path.clone())
                 .collect(),
+            Tab::Repos => self.repos.rows.iter().map(|r| r.path.clone()).collect(),
         };
         repos.sort();
         repos.dedup();
@@ -252,11 +279,26 @@ impl App {
 
     // message routed to the owning tab
     pub fn on_message(&mut self, msg: Msg) -> Option<Action> {
+        // a deleted repo leaves the other tabs too
+        if let Msg::RepoDeleted {
+            path,
+            result: Ok(()),
+        } = &msg
+        {
+            self.branches.drop_repo(path);
+            let keep = self.selected_path();
+            self.rows.retain(|r| &r.repo_path != path);
+            self.resort(keep);
+        }
         match msg {
             Msg::BranchesScanned { .. }
             | Msg::GitHub { .. }
             | Msg::BranchDeleted { .. }
             | Msg::GcDone { .. } => self.branches.on_message(msg),
+            Msg::ReposScanned { .. }
+            | Msg::RepoGitHub { .. }
+            | Msg::RepoSize { .. }
+            | Msg::RepoDeleted { .. } => self.repos.on_message(msg),
             other => self.worktree_message(other),
         }
     }
@@ -267,6 +309,7 @@ impl App {
         match self.tab {
             Tab::Worktrees => self.notice = notice,
             Tab::Branches => self.branches.notice = notice,
+            Tab::Repos => self.repos.notice = notice,
         }
     }
 
@@ -358,7 +401,11 @@ impl App {
             Msg::BranchesScanned { .. }
             | Msg::GitHub { .. }
             | Msg::BranchDeleted { .. }
-            | Msg::GcDone { .. } => {}
+            | Msg::GcDone { .. }
+            | Msg::ReposScanned { .. }
+            | Msg::RepoGitHub { .. }
+            | Msg::RepoSize { .. }
+            | Msg::RepoDeleted { .. } => {}
         }
         None
     }
@@ -402,6 +449,7 @@ impl App {
             None => match self.tab {
                 Tab::Worktrees => self.worktree_key(key),
                 Tab::Branches => self.branches.on_key(key),
+                Tab::Repos => self.repos.on_key(key),
             },
         };
         if matches!(action, Some(Action::Fetch)) && self.fetching.is_some() {
@@ -411,33 +459,42 @@ impl App {
         }
     }
 
-    // no pop-up open on either tab
+    // no pop-up open on any tab
     fn in_list(&self) -> bool {
         match self.tab {
             Tab::Worktrees => self.mode == Mode::List,
             Tab::Branches => self.branches.mode == BranchMode::List,
+            Tab::Repos => self.repos.mode == RepoMode::List,
         }
     }
 
     // tab that a key switches to
     fn tab_target(&self, key: KeyEvent) -> Option<Tab> {
         match key.code {
-            KeyCode::Tab | KeyCode::BackTab => Some(match self.tab {
+            KeyCode::Tab => Some(match self.tab {
                 Tab::Worktrees => Tab::Branches,
+                Tab::Branches => Tab::Repos,
+                Tab::Repos => Tab::Worktrees,
+            }),
+            KeyCode::BackTab => Some(match self.tab {
+                Tab::Worktrees => Tab::Repos,
                 Tab::Branches => Tab::Worktrees,
+                Tab::Repos => Tab::Branches,
             }),
             KeyCode::Char('1') => Some(Tab::Worktrees),
             KeyCode::Char('2') => Some(Tab::Branches),
+            KeyCode::Char('3') => Some(Tab::Repos),
             _ => None,
         }
     }
 
-    // change tab, first Branches open starts a scan
+    // change tab, first Branches or Repos open starts a scan
     fn switch_tab(&mut self, tab: Tab) -> Option<Action> {
         self.tab = tab;
         match tab {
             Tab::Worktrees => None,
             Tab::Branches => self.branches.switch_in(),
+            Tab::Repos => self.repos.switch_in(),
         }
     }
 
@@ -585,16 +642,23 @@ impl App {
 
     // true when the loop should end
     pub fn should_exit(&mut self, forced: bool) -> bool {
-        if forced || (self.deleting.is_empty() && self.branches.deleting.is_empty()) {
+        if forced || self.idle() {
             return true;
         }
         self.quit_pending = true;
         false
     }
 
+    // no delete running on any tab
+    fn idle(&self) -> bool {
+        self.deleting.is_empty()
+            && self.branches.deleting.is_empty()
+            && self.repos.deleting.is_empty()
+    }
+
     // quit requested and no delete left
     pub fn quit_done(&self) -> bool {
-        self.quit_pending && self.deleting.is_empty() && self.branches.deleting.is_empty()
+        self.quit_pending && self.idle()
     }
 
     // move selection, clamped
@@ -829,5 +893,64 @@ mod tests {
             app.notice.as_ref().map(|n| n.text.as_str()),
             Some("Removed 1 worktrees (2.0 KB freed)")
         );
+    }
+}
+
+#[cfg(test)]
+mod repo_tests {
+    use super::*;
+    use crate::branch::BranchState;
+    use crate::branch::sample_branch;
+    use ratatui::crossterm::event::KeyModifiers;
+
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    #[test]
+    fn key_3_opens_repos_and_scans_once() {
+        let mut app = App::new(Vec::new(), None);
+        assert_eq!(app.on_key(key(KeyCode::Char('3'))), Some(Action::ScanRepos));
+        assert_eq!(app.tab, Tab::Repos);
+        assert_eq!(app.on_key(key(KeyCode::Char('3'))), None);
+    }
+
+    #[test]
+    fn tab_cycles_three_tabs_both_ways() {
+        let mut app = App::new(Vec::new(), None);
+        app.on_key(key(KeyCode::Tab));
+        assert_eq!(app.tab, Tab::Branches);
+        app.on_key(key(KeyCode::Tab));
+        assert_eq!(app.tab, Tab::Repos);
+        app.on_key(key(KeyCode::Tab));
+        assert_eq!(app.tab, Tab::Worktrees);
+        app.on_key(key(KeyCode::BackTab));
+        assert_eq!(app.tab, Tab::Repos);
+        app.on_key(key(KeyCode::BackTab));
+        assert_eq!(app.tab, Tab::Branches);
+    }
+
+    #[test]
+    fn quit_waits_for_repo_delete() {
+        let mut app = App::new(Vec::new(), None);
+        app.repos.deleting.push(PathBuf::from("/c/Git/a"));
+        assert!(!app.should_exit(false));
+        assert!(app.quit_pending);
+        assert!(!app.quit_done());
+        app.repos.deleting.clear();
+        assert!(app.quit_done());
+    }
+
+    #[test]
+    fn repo_delete_drops_rows_of_other_tabs() {
+        let mut app = App::new(Vec::new(), None);
+        let mut branch = sample_branch("feat", BranchState::Merged);
+        branch.repo_path = PathBuf::from("/c/Git/a");
+        app.branches.rows = vec![branch];
+        app.on_message(Msg::RepoDeleted {
+            path: PathBuf::from("/c/Git/a"),
+            result: Ok(()),
+        });
+        assert!(app.branches.rows.is_empty());
     }
 }

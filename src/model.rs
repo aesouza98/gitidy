@@ -146,6 +146,8 @@ mod tests {
             remote_exists: true,
             remote_has_tip: true,
             merged_pr_has_tip: false,
+            pr_has_tip: false,
+            other_branch_has_tip: false,
             pr: None,
         })
     }

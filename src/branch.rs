@@ -60,6 +60,8 @@ pub struct GhFacts {
     pub remote_exists: bool,
     pub remote_has_tip: bool,
     pub merged_pr_has_tip: bool,
+    pub pr_has_tip: bool,
+    pub other_branch_has_tip: bool,
     pub pr: Option<Pr>,
 }
 
@@ -229,27 +231,33 @@ pub fn apply_gh(rows: &mut [Branch], repo: &Path, results: &[(String, Gh)]) {
 
 // scan local branches of the repos
 pub fn load_branches(repos: &[PathBuf]) -> Vec<Branch> {
-    parallel_map(repos.to_vec(), GIT_WORKERS, |repo| load_repo(&repo))
+    parallel_map(repos.to_vec(), GIT_WORKERS, |repo| load_repo(&repo, false))
         .into_iter()
+        .flatten()
         .flatten()
         .collect()
 }
 
-// branches of one repo, at most four git calls
-fn load_repo(repo: &Path) -> Vec<Branch> {
+// branches of one repo, the default branch included, None on error
+pub fn load_repo_full(repo: &Path) -> Option<Vec<Branch>> {
+    load_repo(repo, true)
+}
+
+// branches of one repo, at most four git calls, None on error
+fn load_repo(repo: &Path, include_base: bool) -> Option<Vec<Branch>> {
     let mut base = base_ref(repo);
-    let (mut rows, base_sha) = match list_refs(repo, base.as_deref()) {
+    let (mut rows, base_sha) = match list_refs(repo, base.as_deref(), include_base) {
         Some(found) => found,
         None => {
             base = None;
-            match list_refs(repo, None) {
+            match list_refs(repo, None, include_base) {
                 Some((rows, _)) => (rows, None),
-                None => return Vec::new(),
+                None => return None,
             }
         }
     };
     if rows.is_empty() {
-        return rows;
+        return Some(rows);
     }
     let unpushed = if rows.iter().any(|b| b.local.ahead != Some(0)) {
         unpushed_map(repo)
@@ -299,7 +307,7 @@ fn load_repo(repo: &Path) -> Vec<Branch> {
     for branch in rows.iter_mut() {
         branch.state = classify(&branch.local, &branch.gh);
     }
-    rows
+    Some(rows)
 }
 
 // tracked changes in the main checkout, true on error
@@ -315,7 +323,11 @@ fn old_squash_rule(repo: &Path, base: &str, tip: &str) -> bool {
 }
 
 // branches of one repo and the base sha, None on error
-fn list_refs(repo: &Path, base: Option<&str>) -> Option<(Vec<Branch>, Option<String>)> {
+fn list_refs(
+    repo: &Path,
+    base: Option<&str>,
+    include_base: bool,
+) -> Option<(Vec<Branch>, Option<String>)> {
     let base_short = base.map(|b| b.strip_prefix("origin/").unwrap_or(b));
     let mut format = String::from(
         "%(refname:short)%00%(objectname)%00%(upstream:short)%00%(upstream:track)%00%(committerdate:unix)%00%(worktreepath)%00%(subject)",
@@ -337,13 +349,18 @@ fn list_refs(repo: &Path, base: Option<&str>) -> Option<(Vec<Branch>, Option<Str
         .unwrap_or_default();
     let mut rows = Vec::new();
     let mut base_sha = None;
+    let local_base = base.is_some_and(|b| full_ref_name(b).starts_with("refs/heads/"));
     for line in out.lines() {
         let name = line.split('\0').next().unwrap_or("");
         if base == Some(name) {
             base_sha = line.split('\0').nth(1).map(str::to_string);
+            // local base has nothing to compare with
+            if include_base && local_base {
+                rows.extend(parse_record(line, repo, &repo_name, None));
+            }
             continue;
         }
-        if base_short == Some(name) {
+        if base_short == Some(name) && !include_base {
             continue;
         }
         if let Some(branch) = parse_record(line, repo, &repo_name, base.map(str::to_string)) {
@@ -622,15 +639,20 @@ pub fn gc_repo(repo: &Path) -> Result<(), String> {
     run(git(repo).args(["gc", "--quiet"])).map(|_| ())
 }
 
-// deleted-branch log path
-pub fn log_path() -> Option<PathBuf> {
+// gitidy state dir under XDG_STATE_HOME or home
+pub fn state_dir() -> Option<PathBuf> {
     let state = match std::env::var_os("XDG_STATE_HOME").filter(|v| !v.is_empty()) {
         Some(dir) => PathBuf::from(dir),
         None => PathBuf::from(std::env::var_os("HOME")?)
             .join(".local")
             .join("state"),
     };
-    Some(state.join("gitidy").join("deleted-branches.log"))
+    Some(state.join("gitidy"))
+}
+
+// deleted-branch log path
+pub fn log_path() -> Option<PathBuf> {
+    Some(state_dir()?.join("deleted-branches.log"))
 }
 
 // append one line, errors ignored
@@ -702,6 +724,8 @@ mod tests {
             remote_exists,
             remote_has_tip,
             merged_pr_has_tip: merged,
+            pr_has_tip: false,
+            other_branch_has_tip: false,
             pr: None,
         })
     }
@@ -890,6 +914,8 @@ mod tests {
             remote_exists: true,
             remote_has_tip: true,
             merged_pr_has_tip: false,
+            pr_has_tip: false,
+            other_branch_has_tip: false,
             pr: None,
         });
         assert!(b.safe());
@@ -941,6 +967,8 @@ mod tests {
             remote_exists: true,
             remote_has_tip: true,
             merged_pr_has_tip: false,
+            pr_has_tip: false,
+            other_branch_has_tip: false,
             pr: None,
         });
         for state in [

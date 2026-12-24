@@ -6,9 +6,12 @@ pub mod fmt;
 pub mod git;
 pub mod github;
 pub mod model;
+pub mod repo;
+pub mod repo_tab;
 pub mod scan;
 pub mod ui;
 pub mod ui_branches;
+pub mod ui_repos;
 
 use std::collections::VecDeque;
 use std::path::PathBuf;

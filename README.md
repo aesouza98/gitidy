@@ -1,6 +1,6 @@
 # gitidy
 
-gitidy finds and removes stale git worktrees and local branches. It is a TUI. It lists worktrees and branches on this machine. It deletes them after confirmation.
+gitidy finds and removes stale git worktrees, local branches and clone dirs. It is a TUI. It lists them on this machine. It deletes them after confirmation.
 
 ## Install
 
@@ -31,13 +31,14 @@ Windows is not supported.
 
 ## Usage
 
-    gitidy [ROOT]... [--list] [--list-branches] [--no-github] [--depth N]
-           [--config FILE] [--show-config] [--init-config]
+    gitidy [ROOT]... [--list] [--list-branches] [--list-repos] [--no-github]
+           [--depth N] [--config FILE] [--show-config] [--init-config]
 
 - No ROOT: scans the dirs from the config file, and the default dirs (see Configuration). ROOT arguments replace all configured dirs.
 - `--depth N`: max scan depth below each dir (default 6). Overrides the config file.
 - `--list`: print the worktree table and exit. Read only. Columns: `SAFE` (`yes` when the row is cleanable), `NAME`, `REPO`, `PATH`, `SIZE`, `STATUS`, `PR`, `UPDATED`. Waits for GitHub unless `--no-github`.
 - `--list-branches`: print the branch table and exit. Read only. Waits for GitHub. The first column `SAFE` is `yes` or `-`.
+- `--list-repos`: print the repo table and exit. Read only. Columns: `SAFE`, `NAME`, `PATH`, `SIZE`, `STATUS`, `UPDATED`. Sorted by UPDATED, oldest first. Calls `gh` read only, unless `--no-github`.
 - `--no-github`: skip all `gh` calls (TUI and lists). Overrides the config file.
 - `--config FILE`: use this config file. The file must exist.
 - `--show-config`: print the config path, the settings, and the scan dirs. Read only.
@@ -108,7 +109,8 @@ The release workflow builds the 4 targets and publishes the release with the tar
 
 ## Tabs
 
-- `1` or `Tab`: Worktrees. `2` or `Tab`: Branches.
+- `1`, `2`, `3`: Worktrees, Branches, Repos. `Tab` cycles the tabs, `Shift-Tab` goes back.
+- The Repos tab scans the first time you open it. `r` rescans.
 - The branch scan starts the first time you open the Branches tab. `r` rescans.
 
 ## Worktree keys
@@ -180,6 +182,46 @@ The delete pop-up shows red warnings for every branch that is not safe. The bulk
 
 Branch status `current dirty` means the main checkout has tracked changes. Such a branch is not deleted.
 
+## Repo keys
+
+- `↑/↓` or `j/k`, `g/G`, `PageUp/PageDown`: move.
+- `space`: mark or unmark the selected repo, then move down.
+- `enter`: delete the selected repo (opens a confirmation). A repo with linked worktrees shows a notice instead.
+- `D`: delete the marked repos. Only the safe marked repos are deleted. Unsafe marked repos are skipped, never forced.
+- `s`: change sort (updated, size, name, status). Updated shows the oldest first.
+- `a`: show only safe repos. `r`: rescan. `f`: fetch the repos with `origin`, then rescan.
+- `q`, `Esc`: quit. A running delete finishes first. `Ctrl-C`: quit at once.
+- In the confirmation: `y` deletes a safe repo. `Y` force-deletes an unsafe repo. Enter on the focused Delete button deletes a safe repo only; for an unsafe repo it does nothing. `n` or `Esc` cancels.
+
+The repo delete is permanent. It is not moved to the Trash. It deletes the whole directory, including ignored files. GitHub is never changed.
+
+## Repo status
+
+A repo is safe (`on github`) only when every check below passes:
+
+- It has an `origin` on GitHub, and GitHub answered.
+- gitidy could read the repo state: the git calls for status, stashes, worktrees, branches and HEAD all worked.
+- Every local branch is on GitHub. This includes the default branch. A branch counts as on GitHub when one of these is true:
+  - Its content is in a merged or squashed branch, or a merged pull request.
+  - A pull request in any state (open, closed or merged) has its tip.
+  - Another branch on GitHub contains its tip. gitidy checks this for branches that the first checks did not prove.
+  - It is pushed, and GitHub confirmed the remote tip.
+- HEAD has no commit that is on no branch and no remote (detached HEAD).
+- There are no uncommitted or untracked files, and no stash.
+- No linked worktree uses the repo.
+
+Ignored files are not part of this rule. They are deleted with the repo. The pop-up lists them.
+
+The status column shows the first problems. Examples: `scan failed`, `2 unpushed`, `+3 dirty`, `1 stash`, `2 worktrees`, `no remote`, `not github`, `unverified`, `checking`.
+
+If gitidy cannot read the repo state, the repo is never safe. A delete of such a repo is refused, even with `Y`.
+
+UPDATED is the time of the last reflog entry of HEAD (commit, checkout, pull, merge, clone), or the newest uncommitted file. When the reflog is empty, it is the date of the HEAD commit.
+
+## Deleted-repo log
+
+Each deleted repo appends one line to `$XDG_STATE_HOME/gitidy/deleted-repos.log` (same state dir as the branch log). Without `XDG_STATE_HOME`, the path is `~/.local/state/gitidy/deleted-repos.log`. Line format: unix time, repo path, origin url or `-`, HEAD sha. To restore, run `git clone <url> <path>`.
+
 ## Deleted-branch log
 
 Each deleted branch appends one line to `$XDG_STATE_HOME/gitidy/deleted-branches.log`. Without `XDG_STATE_HOME`, the path is `~/.local/state/gitidy/deleted-branches.log`. Line format: unix time, repo path, branch, full sha. Use the sha to restore: `git branch <name> <sha>`.
@@ -198,10 +240,14 @@ Each deleted branch appends one line to `$XDG_STATE_HOME/gitidy/deleted-branches
 - `src/branch.rs`: branch model, `classify`, local branch scan, guarded branch delete, deleted-branch log.
 - `src/github.rs`: origin URL parse, GraphQL query, TSV parse, per-repo GitHub facts.
 - `src/branch_tab.rs`: state, keys and messages of the Branches tab, branch scan and delete workers.
+- `src/repo.rs`: repo model, local repo scan, safety rule, guarded repo delete, deleted-repo log.
+- `src/repo_tab.rs`: state, keys and messages of the Repos tab, repo scan and delete workers.
+- `src/ui_repos.rs`: rendering of the Repos tab and the plain `--list-repos` table.
 - `src/ui_branches.rs`: rendering of the Branches tab and the plain `--list-branches` table.
 - `tests/flow.rs`: worktree integration tests with real git repos in temp dirs.
 - `tests/branches.rs`: branch integration tests with real git repos in temp dirs.
-- `tests/cli.rs`: runs the binary with a temp home: config commands and exit codes.
+- `tests/cli.rs`: runs the binary with a temp home: config commands, `--list-repos` and exit codes.
+- `tests/repos.rs`: repo scan facts and guarded repo delete, with real git repos in temp dirs.
 - `.github/workflows/release.yml`: builds the 4 targets on a `v*` tag and publishes the release.
 - `LICENSE`: MIT license.
 - `AGENTS.md`: notes for coding agents: checks, release steps, local test copy.
